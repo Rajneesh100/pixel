@@ -1,0 +1,12 @@
+# Pixel's laptop side. Versions as run on an Apple Silicon Mac (M5, macOS), Python 3.12.
+mlx==0.32.5
+mlx-vlm==0.8.4               # Qwen3-VL 4B (4-bit): looks, describes, points at named things
+transformers==5.27.1         # Depth Anything V2 (depth reflex)
+torch==2.15.0
+faster-whisper==1.2.1        # speech to text
+kokoro-onnx==0.6.1           # text to speech
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95
+av==19.1.0                   # decodes the phone's camera stream
+numpy==2.5.5
+pillow==13.0.0

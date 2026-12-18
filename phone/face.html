@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Rover face</title>
+<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; height: 100%; background: #0B0B0F; overflow: hidden; font-family: system-ui, sans-serif; }
+  #stage { position: absolute; left: 50%; top: 0; width: 360px; height: 640px; transform-origin: top center; }
+  #head { position: absolute; top: 120px; left: 0; right: 0; height: 160px; display: flex; justify-content: center;
+          align-items: center; transition: transform 520ms cubic-bezier(.4,0,.2,1); }
+  #gaze { display: flex; justify-content: center; align-items: center; gap: 48px; transition: transform 90ms cubic-bezier(.2,.9,.3,1); }
+  .lidA { transform-origin: center; transition: transform 70ms ease-in-out; box-sizing: border-box; }
+  .white { position: relative; width: 118px; height: 118px; border-radius: 50%; background: #F4F4F6; overflow: hidden;
+           display: flex; align-items: center; justify-content: center; }
+  .pupil { width: 48px; height: 48px; border-radius: 50%; background: #0B0B0F; transition: transform 80ms cubic-bezier(.2,.9,.3,1); }
+  .lid { position: absolute; left: -8px; right: -8px; background: #0B0B0F; }
+  .blinklid { top: -4px; border-radius: 0 0 50% 50% / 0 0 30% 30%; height: 0; transition: height 70ms ease-in-out; }
+  .grid { display: grid; grid-template-columns: repeat(7, 12px); gap: 5px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; background: #241D12; }
+  .dot.on { background: #FFB020; box-shadow: 0 0 8px rgba(255,176,32,.7); }
+  #mouth { position: absolute; top: 370px; left: 40px; width: 280px; height: 190px; box-sizing: border-box; padding: 14px 18px;
+           border-radius: 20px; border: 2px solid #24242E; display: flex; align-items: center; justify-content: center;
+           text-align: center; color: #F4F4F6; font: 600 34px/1.15 Caveat, cursive; overflow: hidden; }
+  #mouth.small { font-size: 26px; }
+  #think span { display: inline-block; width: 12px; height: 12px; margin: 0 6px; border-radius: 50%; background: #5CE1E6;
+                animation: hop 0.9s ease-in-out infinite; }
+  #think span:nth-child(2) { animation-delay: .15s; } #think span:nth-child(3) { animation-delay: .3s; }
+  @keyframes hop { 0%, 100% { transform: translateY(0); opacity: .4 } 50% { transform: translateY(-10px); opacity: 1 } }
+  #talk { position: fixed; left: 8px; right: 8px; bottom: 8px; display: flex; gap: 8px; }
+  #talk input { flex: 1; min-height: 44px; border-radius: 22px; border: 1px solid #33333D; background: #16161D; color: #F4F4F6;
+                padding: 0 16px; font-size: 17px; }
+  #talk button { min-height: 44px; min-width: 72px; border-radius: 22px; border: 0; background: #5CE1E6; color: #0B0B0F;
+                 font-weight: 700; font-size: 16px; }
+  #hint { position: fixed; top: 8px; left: 0; right: 0; text-align: center; color: #55555E; font-size: 13px; }
+</style>
+</head>
+<body>
+<div id="hint">tap the eyes to change the look</div>
+<div id="stage">
+  <div id="head"><div id="gaze"></div></div>
+  <div id="mouth"></div>
+</div>
+<form id="talk" autocomplete="off">
+  <input id="said" placeholder="say something, or: turn left" enterkeyhint="send">
+  <button>Send</button>
+</form>
+<script>
+// Eyes: three clocks (gaze jumps, blinks, and the rover's turn from /state), same behaviour as the design canvas.
+const S = { gx: 0, gy: 0, blink: false, turn: 0, mood: 'neutral', look: localStorage.getItem('look') || 'b',
+            thinking: false, talking: false, seq: -1, aim: null, aimY: 0 };
+const C = '#5CE1E6', BG = '#0B0B0F';
+const timers = {};
+const later = (k, ms, fn) => { clearTimeout(timers[k]); timers[k] = setTimeout(fn, ms); };
+const rnd = (a, b) => a + Math.random() * (b - a);
+const $ = (id) => document.getElementById(id);
+
+function fit() {
+  const k = Math.min(innerWidth / 360, (innerHeight - 64) / 640);
+  $('stage').style.transform = 'translateX(-50%) scale(' + k + ')';
+}
+addEventListener('resize', fit);
+
+function build() {
+  const g = $('gaze');
+  g.innerHTML = '';
+  for (let i = 0; i < 2; i++) {
+    const e = document.createElement('div');
+    if (S.look === 'a') e.className = 'lidA';
+    if (S.look === 'b') e.className = 'white',
+      e.innerHTML = '<div class="pupil"></div><div class="lid top"></div><div class="lid bottom"></div><div class="lid blinklid"></div>';
+    if (S.look === 'c') { e.className = 'grid'; for (let d = 0; d < 49; d++) e.appendChild(Object.assign(document.createElement('div'), { className: 'dot' })); }
+    g.appendChild(e);
+  }
+  g.style.gap = S.look === 'a' ? '56px' : '40px';
+  render();
+}
+
+function render() {
+  const side = -S.turn;   // the rover's left is the viewer's right
+  $('head').style.transform = 'perspective(560px) translateX(' + side * 16 + 'px) rotateY(' + side * 22 + 'deg)';
+  const eyes = $('gaze').children;
+  if (S.look === 'a') {
+    $('gaze').style.transform = 'translate(' + S.gx * 26 + 'px,' + S.gy * 16 + 'px)';
+    const shape = {
+      neutral: 'width:104px;height:150px;border-radius:52px;background:' + C + ';box-shadow:0 0 30px rgba(92,225,230,.5)',
+      happy: 'width:116px;height:116px;margin-top:70px;border-radius:50%;border:22px solid transparent;border-top-color:' + C + ';filter:drop-shadow(0 0 10px rgba(92,225,230,.6))',
+      sad: 'width:104px;height:120px;border-radius:52px 52px 40px 40px;background:' + C + ';box-shadow:0 0 30px rgba(92,225,230,.5);clip-path:polygon(0 30%,100% 0,100% 100%,0 100%)',
+      sleepy: 'width:112px;height:24px;border-radius:12px;background:' + C + ';box-shadow:0 0 24px rgba(92,225,230,.5)',
+      curious: 'width:110px;height:160px;border-radius:55px;background:' + C + ';box-shadow:0 0 36px rgba(92,225,230,.6)'
+    }[S.mood] || '';
+    for (const e of eyes) e.style.cssText = shape + ';transform:scaleY(' + (S.blink ? .06 : 1) + ')';
+  } else {
+    $('gaze').style.transform = '';
+  }
+  if (S.look === 'b') {
+    let px = S.gx * 30, py = S.gy * 30;
+    const r = Math.hypot(px, py);
+    if (r > 31) { px *= 31 / r; py *= 31 / r; }
+    for (const e of eyes) {
+      e.children[0].style.transform = 'translate(' + px + 'px,' + py + 'px)';
+      e.children[1].style.cssText = S.mood === 'sleepy' ? 'top:-6px;height:66px;border-radius:0 0 50% 50% / 0 0 40% 40%'
+        : S.mood === 'sad' ? 'top:-30px;height:70px;transform:rotate(' + (e === eyes[0] ? -14 : 14) + 'deg)' : 'display:none';
+      e.children[2].style.cssText = S.mood === 'happy' ? 'bottom:-46px;height:86px;border-radius:50% 50% 0 0 / 70% 70% 0 0' : 'display:none';
+      e.children[3].style.height = S.blink ? '128px' : '0';
+    }
+  }
+  if (S.look === 'c') {
+    const line = '0000000000111110000000000';
+    const shape = S.blink ? line : ({ neutral: '0111011111111111111101110', happy: '0000001110100010000000000',
+      sad: '0000000000011101111111111', sleepy: line, curious: '0111011111110111111101110' }[S.mood] || line);
+    const ox = S.gx > 0.4 ? 2 : S.gx < -0.4 ? 0 : 1, oy = S.gy > 0.3 ? 2 : S.gy < -0.3 ? 0 : 1;
+    for (const e of eyes) [...e.children].forEach((d, i) => {
+      const br = Math.floor(i / 7) - oy, bc = i % 7 - ox;
+      d.className = 'dot' + (br >= 0 && br < 5 && bc >= 0 && bc < 5 && shape[br * 5 + bc] === '1' ? ' on' : '');
+    });
+  }
+}
+
+function look() {
+  const side = -S.turn;
+  if (S.aim !== null) { S.gx = S.aim + rnd(-.06, .06); S.gy = S.aimY + rnd(-.05, .05); }   // watching what the camera follows
+  else if (side) { S.gx = side * 0.85 + rnd(-.15, .15); S.gy = rnd(-.15, .15); }
+  else if (S.thinking) { S.gx = rnd(-.65, -.45); S.gy = rnd(-.7, -.5); }
+  else if (S.talking) { S.gx = rnd(-.15, .15); S.gy = rnd(-.1, .1); }
+  else {
+    const r = Math.random();
+    if (r < .3) { S.gx = 0; S.gy = 0; }
+    else if (r < .55) { S.gx = rnd(-1, 1); S.gy = rnd(-.7, .7); }
+    else { S.gx = Math.max(-1, Math.min(1, S.gx + rnd(-.17, .17))); S.gy = Math.max(-.8, Math.min(.8, S.gy + rnd(-.12, .12))); }
+  }
+  render();
+  const wait = S.aim !== null ? rnd(250, 700) : S.mood === 'sleepy' ? rnd(1400, 4000) : S.mood === 'happy' ? rnd(300, 1500) : rnd(450, 2650);
+  later('look', wait, look);
+}
+
+function blink(again) {
+  S.blink = true; render();
+  later('open', S.mood === 'sleepy' ? 320 : 130, () => {
+    S.blink = false; render();
+    if (!again && Math.random() < .2) later('blink', 170, () => blink(true));
+    else later('blink', (S.mood === 'sleepy' ? 1500 : 2200) + Math.random() * 4500, () => blink());
+  });
+}
+
+let typing = null;
+function say(text) {
+  clearInterval(typing);
+  const m = $('mouth');
+  m.className = text.length > 60 ? 'small' : '';
+  m.textContent = '';
+  S.talking = true;
+  let i = 0;
+  typing = setInterval(() => {
+    m.textContent = text.slice(0, ++i);
+    if (i >= text.length) { clearInterval(typing); later('quiet', 2500, () => { S.talking = false; }); }
+  }, 35);
+}
+
+async function poll() {
+  try {
+    const st = await (await fetch('/state', { cache: 'no-store' })).json();
+    if (st.mood !== S.mood) { S.mood = st.mood; blink(true); }
+    if (st.turn !== S.turn) { S.turn = st.turn; blink(true); later('look', 40, look); }
+    const aim = st.aim === undefined ? null : st.aim;
+    if (aim !== null) { S.gx = aim; S.gy = st.aim_y || 0; render(); }   // follow the object smoothly, every poll
+    if ((aim === null) !== (S.aim === null)) later('look', 40, look);
+    S.aim = aim; S.aimY = st.aim_y || 0;
+    if (st.thinking !== S.thinking) {
+      S.thinking = st.thinking;
+      if (S.thinking) { clearInterval(typing); $('mouth').innerHTML = '<div id="think"><span></span><span></span><span></span></div>'; later('look', 40, look); }
+    }
+    if (st.seq !== S.seq) { const first = S.seq < 0; S.seq = st.seq; if (!first && st.say) say(st.say); }
+  } catch (e) { /* body.py restarting: keep the eyes going */ }
+  setTimeout(poll, 200);
+}
+
+$('talk').addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  const text = $('said').value.trim();
+  if (!text) return;
+  $('said').value = '';
+  $('said').blur();
+  fetch('/hear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+});
+
+$('head').addEventListener('click', () => {
+  S.look = { a: 'b', b: 'c', c: 'a' }[S.look];
+  localStorage.setItem('look', S.look);
+  build();
+});
+
+document.addEventListener('click', (ev) => {
+  if (ev.target.closest('#talk')) return;
+  if (!document.fullscreenElement && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
+  if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(() => {});
+}, { once: false });
+
+fit(); build(); say('hi!');
+later('look', 700, look); later('blink', 1800, () => blink());
+poll();
+</script>
+</body>
+</html>

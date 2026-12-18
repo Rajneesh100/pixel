@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot Vision Live</title>
+<style>
+  :root { --bg: #111; --fg: #eee; --muted: #999; --card: #1c1c1c; --line: #333; --go: #2ecc71; --warn: #f39c12; --stop: #e74c3c; --accent: #4ea1ff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.4 system-ui, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 12px 16px; display: grid; gap: 14px; grid-template-columns: minmax(0, 480px) minmax(0, 1fr); }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+  img { width: 100%; border-radius: 10px; background: #000; display: block; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+  .cmd { font-size: 30px; font-weight: 700; letter-spacing: .5px; }
+  .reason { color: var(--muted); font-size: 13px; min-height: 18px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; align-items: center; }
+  .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .5px; width: 100%; }
+  button { background: #2a2a2a; color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font: inherit; cursor: pointer; }
+  button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .stat b { display: block; font-size: 18px; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  .pill { display: inline-block; padding: 2px 10px; border-radius: 99px; font-weight: 600; font-size: 13px; }
+  .big { font-size: 17px; font-weight: 700; padding: 12px 18px; flex: 1; }
+  #go.on { background: var(--stop); border-color: var(--stop); }
+  #halt.on { background: #555; border-color: #777; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  .cal { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; margin-top: 6px; }
+  .cal label { color: var(--muted); font-size: 13px; }
+  .cal b { font-size: 14px; text-align: right; min-width: 48px; }
+  .cal input { grid-column: 1 / 3; margin-bottom: 6px; }
+  input[type=range] { width: 100%; }
+  ul { margin: 6px 0 0; padding-left: 18px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <section><img id="video" src="/stream.mjpg" alt="Live camera with detections" onerror="this.replaceWith('Video is off for this viewer.')"></section>
+  <section style="display:grid; gap:14px; align-content:start">
+    <div class="card">
+      <div class="cmd" id="cmd">…</div>
+      <div class="reason" id="reason"></div>
+      <div class="row"><span class="pill" id="vision">…</span><span class="pill" id="mode">…</span></div>
+    </div>
+    <div class="card">
+      <div class="label">Rover</div>
+      <div class="row">
+        <button id="go" class="big">▶ Follow (drive)</button>
+        <button id="halt" class="big">■ View only (stop)</button>
+      </div>
+      <div class="reason">Esc on the keyboard also stops. Track power: <b id="duty">…</b></div>
+      <div class="reason" id="link"></div>
+    </div>
+    <div class="card">
+      <div class="label">Calibrate (applies at once, saved on the phone)</div>
+      <div class="cal" id="cal"></div>
+      <div class="row">
+        <button id="t_spin">Test: turn left 2 s</button>
+        <button id="t_fwd">Test: forward 1 s (slowest power)</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="label">Driving direction (picks the camera)</div>
+      <div class="row">
+        <button data-k="direction" data-v="forward">Forward · back camera</button>
+        <button data-k="direction" data-v="reverse">Reverse · front camera</button>
+      </div>
+      <div class="label">Model</div>
+      <div class="row">
+        <button data-k="model" data-v="ssd">SSD MobileNet (fast)</button>
+        <button data-k="model" data-v="yolov8n">YOLOv8n (accurate)</button>
+        <button data-k="model" data-v="yolov8n_int8">YOLOv8n 8-bit</button>
+      </div>
+      <div class="label">Vision</div>
+      <div class="row">
+        <button data-k="gate" data-v="on">Always on</button>
+        <button data-k="gate" data-v="off">Off</button>
+      </div>
+    </div>
+    <div class="card stats">
+      <div class="stat"><b id="cam_fps">…</b><span>camera FPS</span></div>
+      <div class="stat"><b id="det_fps">…</b><span>detections / s</span></div>
+      <div class="stat"><b id="det_ms">…</b><span>ms per detection</span></div>
+      <div class="stat"><b id="cpu">…</b><span>CPU (100% = 1 of 8 cores)</span></div>
+      <div class="stat"><b id="mem">…</b><span>free RAM (MB)</span></div>
+      <div class="stat"><b id="temp">…</b><span>CPU °C · battery</span></div>
+    </div>
+    <div class="card"><div class="label">Seen</div><ul id="dets"></ul></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const colour = c => c === "FORWARD" ? "var(--go)" : c === "SLOW" ? "var(--warn)" : "var(--stop)";
+let state = {};
+async function set(k, v) { await fetch(`/set?${k}=${encodeURIComponent(v)}`); poll(); }
+document.querySelectorAll("button[data-k]").forEach(b => b.onclick = () => set(b.dataset.k, b.dataset.v));
+const CAL = [
+  ["spin_power", "Turn on the spot: power", 0.4, 1, 0.01],
+  ["spin_on_ms", "Turn in bursts: on (ms)", 50, 2000, 10],
+  ["spin_off_ms", "…then pause (ms, 0 = turn without pauses)", 0, 2000, 10],
+  ["fwd_min", "Forward: slowest power", 0.4, 1, 0.01],
+  ["fwd_max", "Forward: fastest power", 0.4, 1, 0.01],
+  ["steer", "Steering strength while moving", 0, 1, 0.01],
+  ["centre_deg", "After arriving: leave offsets below (degrees)", 0, 40, 1],
+];
+$("cal").innerHTML = CAL.map(([k, name, lo, hi, step]) =>
+  `<label for="c_${k}">${name}</label><b id="v_${k}">…</b>` +
+  `<input type="range" id="c_${k}" min="${lo}" max="${hi}" step="${step}">`).join("");
+CAL.forEach(([k]) => {
+  $("c_" + k).oninput = e => { $("v_" + k).textContent = e.target.value; };
+  $("c_" + k).onchange = e => set("cal_" + k, e.target.value);
+});
+$("t_spin").onclick = () => set("test", "spin");
+$("t_fwd").onclick = () => set("test", "forward");
+$("go").onclick = () => set("driving", 1);
+$("halt").onclick = () => set("driving", 0);
+document.addEventListener("keydown", e => { if (e.key === "Escape") set("driving", 0); });
+async function poll() {
+  try { state = await (await fetch("/status")).json(); } catch (e) { return; }
+  $("cmd").textContent = state.cmd.replace("_", " ");
+  $("cmd").style.color = colour(state.cmd);
+  $("reason").textContent = state.reason;
+  $("go").disabled = $("t_spin").disabled = $("t_fwd").disabled = !state.rover_ok;
+  if (state.cal) CAL.forEach(([k]) => {
+    if (document.activeElement !== $("c_" + k)) { $("c_" + k).value = state.cal[k]; $("v_" + k).textContent = state.cal[k]; }
+  });
+  $("go").classList.toggle("on", !!state.driving);
+  $("halt").classList.toggle("on", !state.driving);
+  $("mode").textContent = state.driving ? "DRIVING" : state.rover_ok ? "view only" : "view only · no rover board";
+  $("mode").style.background = state.driving ? "var(--stop)" : "#444";
+  $("vision").textContent = state.vision ? `vision ON · ${state.model}` : "vision OFF";
+  $("vision").style.background = state.vision ? "var(--accent)" : "#444";
+  const d = state.duty || [0, 0], f = v => (v >= 0 ? "+" : "") + v.toFixed(2);
+  $("duty").textContent = `left ${f(d[0])} · right ${f(d[1])}`;
+  $("link").textContent = state.link || (state.driving ? "" : "nothing is sent to the tracks");
+  $("cam_fps").textContent = state.cam_fps.toFixed(1);
+  $("det_fps").textContent = state.det_fps.toFixed(1);
+  $("det_ms").textContent = state.vision ? Math.round(state.det_ms) : "—";
+  $("cpu").textContent = Math.round(state.cpu) + "%";
+  $("mem").textContent = state.mem_mb;
+  $("temp").textContent = `${state.temp_c ?? "?"} · ${state.battery ?? "?"}%`;
+  $("dets").innerHTML = state.dets.length ? state.dets.map(([l, s]) => `<li>${l} ${s}</li>`).join("") : "<li>nothing</li>";
+  document.querySelectorAll("button[data-k]").forEach(b => b.classList.toggle("on", state[b.dataset.k] === b.dataset.v));
+}
+setInterval(poll, 300); poll();
+</script>
+</body>
+</html>

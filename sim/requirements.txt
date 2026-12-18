@@ -1,0 +1,6 @@
+# The simulation: MuJoCo + PPO. Versions as run (Python 3.12, Apple Silicon Mac; any OS should work).
+mujoco==4.0.0
+gymnasium==1.4.0
+stable-baselines3==2.9.2
+torch==2.15.0
+numpy==2.5.4
