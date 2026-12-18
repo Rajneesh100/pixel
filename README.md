@@ -8,6 +8,19 @@ on the phone itself.
 
 Film (2:38): https://rajneesh100.github.io/itsme/pixel/
 
+## Uncut footage
+
+Straight from the phone that filmed them: no cuts, no edits, original sound. Watch them on the
+[project page](https://rajneesh100.github.io/itsme/pixel/#uncut), or download them from [media/uncut/](media/uncut/).
+
+| clip | length | what happens |
+|---|---|---|
+| [find-the-bottle-1.mp4](media/uncut/find-the-bottle-1.mp4) | 2:00 | asked to find a bottle that starts out of view: it says it sees nothing, is asked to turn round, turns on the IMU, describes what it sees, takes a correction of 10° right |
+| [find-the-bottle-2.mp4](media/uncut/find-the-bottle-2.mp4) | 0:21 | it has the bottle dead ahead and asks to go; told yes, it lines up and drives into it |
+| [follow-a-bottle.mp4](media/uncut/follow-a-bottle.mp4) | 0:25 | the object follower on the phone alone, driving toward a bottle; part way, its live page on the laptop |
+| [face.mp4](media/uncut/face.mp4) | 0:06 | the phone as the robot's face (no sound) |
+| [printing.mp4](media/uncut/printing.mp4) | 0:02 | arm parts on the printer |
+
 ## What it does
 
 - **Drives and turns by itself.** Turns are closed on the phone's IMU and land within 3–4° of the target. Distance
