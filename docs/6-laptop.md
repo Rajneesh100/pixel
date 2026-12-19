@@ -34,6 +34,10 @@ from Hugging Face on the first run.
 ```
 
 Its page is at http://localhost:8096: what it sees, what it is doing, the map, a box to type an order, and **STOP**.
+The camera picture can carry a floor grid (a checkbox under it): lines across the floor at 20, 30, 50, 100 and 200 cm,
+lines along it every 10 cm to each side, and a height ruler (10, 20, 30 cm) at each distance, worked out from the
+camera's height. Beside it, an activity list, newest on top: what it heard, what went into the talking mind and what
+came out (reply and planned steps), each step as it starts, each order to the tracks, and each line from the arm.
 At start it puts its face on the phone's screen. Talk to it by name ("Pixel, ...") or after a greeting; or type in
 the page's box.
 
@@ -42,6 +46,8 @@ the page's box.
 | `--calm` | stays where it is, looks and listens, moves only when told (good for a demo in a small space) |
 | (none) | explores on its own, the depth reflex steering, and pauses every `--listen-every` seconds (12) to listen |
 | `--voice-only` | the tracks never move: talking, face and eyes only |
+| `--no-tracks` | for arm testing: the tracks never move (the phone caps their power at 0 and refuses turns and gestures; every track order is also dropped on the laptop), while the arm, face, voice and mind work as usual |
+| `--flipped` | the phone stands upside down in its holder: the camera is then at its bottom edge, 10.3 cm up, and sees the floor from 15 cm ahead (34 cm the right way up). The picture is turned the right way up, floor distances use that height, and the face page turns itself over |
 | `--still` | turns and gestures, never forward or back |
 | `--mins N` | ends by itself after N minutes (default 5) |
 | `--cruise-max 0.85` | the most track power while driving |
@@ -51,6 +57,22 @@ the page's box.
 
 Things to say: "come here", "turn around", "turn left 30 degrees", "go forward a bit", "find the bottle and hit it",
 "remember this spot as the kitchen", "go to the kitchen", "go back", "explore", "stop".
+
+The arm (each task runs as `~/body/arm.py` on the phone, through its safety gate, and ends folded at rest):
+
+| say | the arm does |
+|---|---|
+| "wave", "bye bye" | stands up, sways twice, lies back down (about 1.5 min) |
+| "raise your hand", "high five" | the learned policy lifts the claws high, holds 4 s, folds back |
+| "point", "show me your arm" | reaches up toward the front, holds, folds back |
+| "put your arm down" | folds back to rest from wherever it is |
+| "touch the yellow vase" | finds its box in the picture, turns and drives until it is about 7.5 cm in front of the phone, then the claws creep forward into it (base turned 27° in, claws 15 cm up). A thing right in front is touched without driving. Needs `--flipped` |
+| "take this pen" (or hold a pen out to it) | reaches out in front of the camera with the claws open; when the picture shows the pen between them (twice in a row) they close to its width less 2 mm; it holds it until "let go" or "give it back" |
+| "stop" | stops the tracks and freezes the arm where it is, still held; "put your arm down" then folds it |
+
+It notices a thing held out to it on its own: when a look sees a person or a hand, the vision model is asked whether a
+hand is holding something out; seen twice in a row, the talking mind is told, and it decides (usually to take it). The
+claws open about 2 cm: things under 2 cm thick, held upright, fit.
 
 ## Settings
 
@@ -71,9 +93,15 @@ learned is what runs. It needs the simulation's packages (`sim/requirements.txt`
 
 ```
 python arm_learn.py            # default 600,000 steps, a few minutes; writes ../phone/arm_policy.json
+python arm_learn.py --base     # the four-joint policy: the base's turn is a fourth joint; ../phone/arm_policy4.json
 ```
 
-Then copy `arm_policy.json` to the phone's `~/body/`. Nothing here moves the real arm.
+The four-joint simulator keeps the arm clear of the robot's full 3D shape, a table of distances made from the CAD by
+[host/arm_world.py](../host/arm_world.py) (`phone/arm_world.npz`; run it with the CAD's environment,
+`hardware/cad/rover/.venv/bin/python arm_world.py`). On the phone, `arm.py` checks every real step against the same
+table, at the base's measured angle. Then copy the files to the phone's `~/body/`. Nothing here moves the real arm.
+
+`camview.py` shows the phone camera alone in a browser (http://localhost:8097), when `pet.py` is not running.
 
 ## A learned driving model (optional experiment)
 

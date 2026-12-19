@@ -14,9 +14,10 @@ curl -s -o /dev/null 127.0.0.1:8090/state || { setsid nohup python body.py > bod
 # One root shell for the screen (each su call pops up a Magisk notice): screen on, lock screen and notification shade
 # away, the face opened twice (the first open after the browser was in the background only brings it to the front),
 # then a tap on the far left edge until the browser has gone fullscreen. Never tap the eyes: a tap changes their look.
+T=$(date +%s)     # a fresh address each start: a browser tab left from before would keep the old page code
 su > /dev/null 2>&1 <<SH
 settings put system screen_off_timeout 2147483647
-face() { am start -a android.intent.action.VIEW -d http://127.0.0.1:8090/ -p $B; }
+face() { am start -a android.intent.action.VIEW -d "http://127.0.0.1:8090/?t=$T" -p $B; }
 front() { dumpsys window | grep mFocusedApp | grep -q $B; }
 full() { dumpsys window windows | grep -A12 "$B" | grep -q "non-default-visibility types:.*statusBars"; }
 input keyevent KEYCODE_WAKEUP; sleep 1; wm dismiss-keyguard; cmd statusbar collapse

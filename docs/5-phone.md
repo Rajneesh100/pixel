@@ -80,7 +80,8 @@ It installs the packages the programs need (python, pulseaudio, termux-api, open
 | `~/body/body.py`, `face.html` | the face server (port 8090) and the face page |
 | `~/face_only.sh`, `~/face_off.sh` | put the face on the phone's screen, full screen, with the screen kept on; take it down |
 | `~/hotspot.sh` | start the hotspot for the ESP32 |
-| `~/body/arm.py` | the arm: tasks given as goals (`wave`, `reach OUT UP`, `park`), each step checked by a safety gate; uses `arm_policy.json` |
+| `~/body/arm.py` | the arm: tasks given as goals (`wave`, `dance`, `up`, `point`, `touch`, `ready` / `close MM` / `open`, `park`, `reach OUT UP`, `where`; `--dry` to check without moving), each step checked by a safety gate against the robot's 3D shape (`arm_world.npz`) at the base's measured angle; uses `arm_policy.json` and `arm_policy4.json` |
+| `~/body/base_slow.py` | turn the arm base by an angle measured by its sensor, at gentle power: `python ~/body/base_slow.py -10`. Smaller sensor numbers turn the arm inward, toward the front of the phone; the arm's tasks keep it within 30° either way of its resting direction |
 | `~/body/drive_pipe.py` | plain track orders over ssh (for `host/omnivla/drive.py`) |
 | `~/llm_server.sh` | optional: a small model served on the phone itself (llama.cpp, built by `setup/llama-cpp.sh`; the model: `setup/small-model.sh`) |
 

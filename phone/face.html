@@ -48,7 +48,7 @@
 </form>
 <script>
 // Eyes: three clocks (gaze jumps, blinks, and the rover's turn from /state), same behaviour as the design canvas.
-const S = { gx: 0, gy: 0, blink: false, turn: 0, mood: 'neutral', look: localStorage.getItem('look') || 'b',
+const S = { flip: false, gx: 0, gy: 0, blink: false, turn: 0, mood: 'neutral', look: localStorage.getItem('look') || 'b',
             thinking: false, talking: false, seq: -1, aim: null, aimY: 0 };
 const C = '#5CE1E6', BG = '#0B0B0F';
 const timers = {};
@@ -161,6 +161,10 @@ function say(text) {
 async function poll() {
   try {
     const st = await (await fetch('/state', { cache: 'no-store' })).json();
+    if (!!st.flip !== S.flip) {        // the phone stands upside down: turn the whole face over (Android will not)
+      S.flip = !!st.flip;
+      document.documentElement.style.transform = S.flip ? 'rotate(180deg)' : '';
+    }
     if (st.mood !== S.mood) { S.mood = st.mood; blink(true); }
     if (st.turn !== S.turn) { S.turn = st.turn; blink(true); later('look', 40, look); }
     const aim = st.aim === undefined ? null : st.aim;

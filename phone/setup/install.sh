@@ -8,7 +8,8 @@ set -e
 cd "$(dirname "$0")/.."
 pkg install -y python pulseaudio termux-api openssh curl
 mkdir -p ~/body ~/vision
-cp pet_pipe.py rover.py cam_pipe.py mic_pipe.py turn.py body.py face.html orient.c arm.py arm_policy.json drive_pipe.py ~/body/
+cp pet_pipe.py rover.py cam_pipe.py mic_pipe.py turn.py body.py face.html orient.c arm.py arm_policy.json arm_policy4.json \
+   arm_world.npz base_slow.py drive_pipe.py ~/body/
 cp rover.py ~/                  # the follower and the turn tool import it from home too
 cp bin/orient ~/body/orient && chmod 755 ~/body/orient
 cp face_only.sh face_off.sh hotspot.sh llm_server.sh ~/

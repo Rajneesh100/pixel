@@ -237,6 +237,9 @@ def main():
                 body.stop()
             if "drive" in o:
                 body.drive(o["drive"][0], o["drive"][1], o.get("secs", 0.5))
+            if body.cap <= 0 and ("turn" in o or "gesture" in o):     # --max 0: the tracks are off for good
+                out["refused"] = "tracks off (--max 0)"
+                o.pop("turn", None), o.pop("gesture", None)
             if "turn" in o:
                 out["turned"] = round(body.turn(o["turn"]), 1)
                 out["by"] = body.by

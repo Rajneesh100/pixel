@@ -25,6 +25,15 @@ CELL = 0.10                                     # metres per map square
 
 # camera: level, 0.226 m above the floor, 53.7 degrees across the 480-pixel-wide upright picture
 F_PX, CAM_H, CU, CV = 474.0, 0.226, 240.0, 320.0
+# The phone can stand upside down in its holder (pet.py --flipped): the selfie camera is then at the bottom edge, about
+# 0.103 m above the floor (phone's lower edge 95 mm up + 8 mm to the lens), and sees the floor from 0.15 m ahead
+# instead of 0.34 m. Checked on 2026-12-19 with lines drawn at 20/30/50/100 cm on a flipped picture.
+CAM_H_UPRIGHT, CAM_H_FLIPPED = 0.226, 0.103
+
+
+def set_flipped(on):
+    global CAM_H
+    CAM_H = CAM_H_FLIPPED if on else CAM_H_UPRIGHT
 
 
 def track_speed(power):

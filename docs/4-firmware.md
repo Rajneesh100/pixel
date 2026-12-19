@@ -51,9 +51,16 @@ The main orders, as the board takes them (the full list is at the top of
 | `sv N US` | servo N (1 shoulder, 2 elbow, 3 wrist, 4 gripper) to a pulse of US µs (500–2500), travelling at about 5° a second |
 | `sv rest` | each joint that has a resting place goes there slowly, then every signal stops |
 | `sv lim N LO HI` | a servo's travel limits, saved on the board |
+| `sv at N US` | tell the board where a servo sits while it is off (nothing moves): after a restart, or after the arm was moved by hand |
 | `b DUTY` | the arm-base motor, -1..1, capped at 0.6; resend at least every 0.4 s |
 | `enc` | the arm-base angle in degrees and the magnet's state |
 | `flip L`, `flip R`, `swap` | turn a track round, or exchange left and right; remembered |
+
+When a `sv rest` finishes, the board saves where every joint is and its `sv` answer ends in `parked`; after a restart
+(or a power cut) it knows those places again, so the next move is slow too. The first order that moves a joint clears
+it. An order for a joint whose place the board does not know is refused (a first pulse would yank it at the servo's
+full speed): tell it with `sv at` first. If the power fails while the arm is moving, put the arm in its resting pose
+by hand and tell the board with `sv at`.
 
 ## Updating over Wi-Fi (no cable)
 

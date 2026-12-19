@@ -101,6 +101,46 @@ latest = {"img": None, "t": 0.0}
 lock = threading.Lock()
 stopping = threading.Event()
 procs = {}
+VIEW = {"flipped": False}     # --flipped: the phone stands upside down (camera at its bottom edge, face turned)
+# What the page shows as "activity": what it heard, what went into the mind and came out, what it did. Newest last.
+LOG, LOG_N = [], [0]
+
+
+def log(kind, text):
+    LOG_N[0] += 1
+    LOG.append({"n": LOG_N[0], "t": time.strftime("%H:%M:%S"), "k": kind, "x": str(text)[:500]})
+    del LOG[:-400]
+
+
+def grid_overlay(img):
+    """The user's grid on a picture: floor lines across at 20/30/50/100/200 cm, lines along the floor every 10 cm
+    left and right, and a height ruler (10/20/30 cm) standing at each distance; from the camera's height in use."""
+    from PIL import ImageDraw
+    import mapper as M
+    im = img.copy()
+    d = ImageDraw.Draw(im)
+    H, F, CU, CV = M.CAM_H, M.F_PX, M.CU, M.CV
+    uv = lambda x, dd, h=0.0: (CU + F * x / dd, CV + F * (H - h) / dd)
+    near = F * H / (639 - CV)
+    for k in range(-6, 7):
+        d.line([uv(k / 10, dd / 100) for dd in range(int(near * 100) + 1, 301, 5)],
+               fill=(255, 255, 255) if k == 0 else (0, 200, 255), width=1)
+    for dd in (0.2, 0.3, 0.5, 1.0, 2.0):
+        if dd < near:
+            continue
+        _, v = uv(0, dd)
+        d.line([(0, v), (480, v)], fill=(255, 220, 0), width=1)
+        d.text((3, v - 12), "%d cm" % round(dd * 100), fill=(255, 220, 0))
+        u0, _ = uv(0.05, dd)
+        _, vt = uv(0, dd, 0.30)
+        d.line([(u0, max(0, vt)), (u0, v)], fill=(255, 120, 200), width=1)
+        for hc in (10, 20, 30):
+            _, vh = uv(0, dd, hc / 100)
+            if 0 <= vh < 640:
+                d.line([(u0 - 3, vh), (u0 + 3, vh)], fill=(255, 120, 200), width=1)
+                d.text((u0 + 5, vh - 6), str(hc), fill=(255, 120, 200))
+    d.line([(0, CV), (480, CV)], fill=(80, 160, 255), width=1)
+    return im
 
 
 def camera(fps):
@@ -117,7 +157,7 @@ def camera(fps):
             while not stopping.is_set() and (data := os.read(fd, 65536)):
                 for packet in dec.parse(data):
                     for f in dec.decode(packet):
-                        img = Image.fromarray(np.rot90(f.to_ndarray(format="rgb24"), 1))
+                        img = Image.fromarray(np.rot90(f.to_ndarray(format="rgb24"), -1 if VIEW["flipped"] else 1))
                         with lock:
                             latest.update(img=img, t=time.time())
                         S["cam"] = "live"
@@ -224,6 +264,8 @@ class Body:
 
     def go(self, left, right):
         """Continuous driving: set the track power now. No answer; the phone stops by itself if these stop coming."""
+        if NO_TRACKS["on"]:
+            return
         if self.ok and self.p.poll() is None:
             with self.lock:
                 try:
@@ -249,9 +291,19 @@ class Body:
 
     def _send(self, order):
         moving = any(k in order for k in ("drive", "turn", "gesture"))
+        if moving and NO_TRACKS["on"]:
+            log("body", "dropped (tracks off): " + json.dumps({k: v for k, v in order.items() if k != "face"}))
+            order = {k: v for k, v in order.items() if k not in ("drive", "turn", "gesture")}
+            moving = False
+            if not order:
+                return {}
+        if moving or "stop" in order:
+            log("body", json.dumps({k: v for k, v in order.items() if k != "face"}))
         if moving:
             ear["busy"] = True
         try:
+            if "face" in order:                   # every face order says which way up the screen is
+                order = dict(order, face=dict(order["face"], flip=VIEW["flipped"]))
             self.p.stdin.write(json.dumps(order).encode() + b"\n")
             self.p.stdin.flush()
             for _ in range(5):                    # the answer is the next JSON line
@@ -306,9 +358,10 @@ def cruiser_depth(body, cap):
     """While cruising: a small depth model looks at every picture (about 25 ms) and the tracks follow open space.
 
     How far things are comes from the model's depth map, scaled by a spot whose distance is known: the floor at
-    the bottom of the picture is 0.42 m ahead (camera 226 mm up, level). Three sectors (left, centre, right) of
-    the rows around the horizon give the nearest thing in each direction; anything close there is an obstacle,
-    because open floor at that height in the picture is over a metre away.
+    the bottom of the picture is 0.42 m ahead (camera 226 mm up, level; with the phone upside down the camera is
+    103 mm up and that floor sits higher in the picture). Three sectors (left, centre, right) of the rows around the horizon give the nearest thing in each
+    direction; anything close there is an obstacle, because open floor in those rows is over a metre away. The rows
+    and the drop test are worked out from the camera's height, so both ways up they mean the same distances.
       centre under 0.50 m (or a side under 0.33 m): turn on the spot toward the more open side until it clears
       centre under 0.85 m: curve toward the more open side
       else: straight ahead
@@ -317,6 +370,16 @@ def cruiser_depth(body, cap):
     open floor reads 1.4 m. Small low things (a matchbox) are below what this can see."""
     import torch
     from transformers import AutoImageProcessor, AutoModelForDepthEstimation
+    # Rows of the 640-row picture, from the camera's height. The distances are the ones measured upright on
+    # 2026-12-16 (the floor 0.42 m ahead as the scale, the floor 0.64 m ahead for drops); only the rows they sit at
+    # move. The obstacle band ends where open floor reads over a metre: 1.05 m ahead upright (66 %), 1.5 m with the
+    # phone upside down (55 %), where the depth model reads the floor short (a flipped picture, 2026-12-19: floor
+    # 0.2 / 0.3 / 0.5 / 0.8 m read 0.22 / 0.28 / 0.46 / 0.61 m; at 1.5 m it reads 1.1-1.2 m).
+    H, F, CV = mapper.CAM_H, mapper.F_PX, mapper.CV
+    row = lambda m: (CV + F * H / m) / 640                             # picture row (0..1) of the floor m metres ahead
+    REF_ROWS, FLOOR_REF_M = (row(0.45), row(0.39)), 0.42
+    BAND_LOW = row(1.05 if H > 0.15 else 1.5)
+    DROP_ROWS, DROP_RATIO = (row(0.64) - 25 / 640, row(0.64) + 25 / 640), 3.2
     proc = AutoImageProcessor.from_pretrained(DEPTH_ID, revision=DEPTH_REV)
     net = AutoModelForDepthEstimation.from_pretrained(DEPTH_ID, revision=DEPTH_REV).to("mps").eval()
     cruise["ready"] = True
@@ -337,12 +400,12 @@ def cruiser_depth(body, cap):
         with torch.no_grad():
             d = net(pixel_values=x).predicted_depth[0].float().cpu().numpy()
         h, w = d.shape
-        floor = max(float(np.median(d[int(h * .88):int(h * .93), int(w * .4):int(w * .6)])), 1e-3)
-        band = d[int(h * .40):int(h * .66)]
-        now = np.array([np.percentile(band[:, int(w * a):int(w * b)], 10) for a, b in ((0, .33), (.33, .67), (.67, 1))]) * (0.42 / floor)
+        floor = max(float(np.median(d[int(h * REF_ROWS[0]):int(h * REF_ROWS[1]), int(w * .4):int(w * .6)])), 1e-3)
+        band = d[int(h * .40):int(h * BAND_LOW)]
+        now = np.array([np.percentile(band[:, int(w * a):int(w * b)], 10) for a, b in ((0, .33), (.33, .67), (.67, 1))]) * (FLOOR_REF_M / floor)
         ema = now if ema is None else 0.5 * ema + 0.5 * now
         left_m, centre_m, right_m = (float(v) for v in ema)
-        drop = float(np.median(d[int(h * .72):int(h * .80), int(w * .4):int(w * .6)])) / floor > 3.2
+        drop = float(np.median(d[int(h * DROP_ROWS[0]):int(h * DROP_ROWS[1]), int(w * .4):int(w * .6)])) / floor > DROP_RATIO
         S["distances"] = "left %.1f  centre %.1f  right %.1f m%s" % (left_m, centre_m, right_m, "  DROP?" if drop else "")
         if drop:
             cruise["why"], cruise["stuck"] = "drop", True
@@ -512,8 +575,15 @@ def decide(model, processor, img, last, tmp):
 
 ORDERS = [  # first match wins: stopping first, then hitting, then the rest
     (r"\b(stop|stay|wait|sit|freeze|ruko|don'?t move|do not move|hold on)\b", "stay"),
+    (r"\b(arm|hand)s? (down|rest)\b|\b(fold|put down|lower|rest) (your )?(arm|hand)\b", "arm_rest"),
+    (r"\b(wave|waving|bye.?bye)\b", "arm_wave"),
+    (r"\b(raise|lift|put up|hold up)\b.*\b(arm|hand)\b|\b(hands? up|arm up|high five)\b", "arm_up"),
+    (r"\b(point|show me your (arm|hand))\b", "arm_point"),
+    (r"\btouch\w*\b", "arm_touch"),
+    (r"\b(let (it )?go|give (it|that|this) back|release|drop it|open (your )?(claws?|hand))\b", "arm_release"),
+    (r"\b(take (this|it|that)|here you go|here,? take|grab|catch|hold (this|it|that))\b", "arm_grab"),
     (r"\b(hit|push|smash|ram|charge|bump|attack|kick|knock|head.?on|move (it|this|that))\b", "push"),
-    (r"\b(pick|grab|lift|carry|fetch|bring|take)\b", "push"),          # no arms: the nearest it can do
+    (r"\b(pick|grab|lift|carry|fetch|bring|take)\b", "push"),          # the arm cannot pick yet: the nearest it can do
     (r"\b(turn around|u.?turn)\b", "turn_around"),
     (r"\b(turn|go|look|move|rotate)\b.*\bleft\b|^\W*left\W*$", "left"),
     (r"\b(turn|go|look|move|rotate)\b.*\bright\b|^\W*right\W*$", "right"),
@@ -526,15 +596,18 @@ ORDERS = [  # first match wins: stopping first, then hitting, then the rest
 LOOKING = re.compile(r"\b(see|seeing|sight|look|looking|view|what is (this|that|it)|what's (this|that|it)|who|where|"
                      r"colou?r|in front|show|object|thing|around you|camera|describe|notice|find)\b", re.I)
 SAY = ('You are Pixel, a cheerful, curious little pet robot who lives in this house with your human. '
-       'Your body: tank tracks, a camera, a phone for a face. You can drive, turn, spin, and push or bump things '
-       'with your body. You have no arms yet, so you cannot pick up, grab or carry anything: if asked to, say so '
-       'and push the thing instead. When they ask for something physical, do it with your body, do not only talk. '
+       'Your body: tank tracks, a camera, a phone for a face, and one slow arm that can wave, raise its hand and '
+       'point. You can drive, turn, spin, and push or bump things with your body. Your arm cannot pick up, grab or '
+       'carry anything yet: if asked to, say so and push the thing instead. When they ask for something physical, '
+       'do it with your body, do not only talk. '
        'When they ask a question, answer it. '
        '{seen}{before}Now your human says: "{text}".\n'
        'First choose what your body does, one word from this list:\n'
        'push (drive straight into the thing in front, to hit, bump, smash or move it), come (go to your human), '
        'explore (drive around on your own), '
        'back, left, right, turn_around, spin (dance), wiggle (happy greeting), nod (yes), stay (stop and wait), '
+       'arm_wave (wave your arm), arm_up (raise your hand), arm_point (point forward with your arm), '
+       'arm_rest (put your arm down), arm_touch (drive up to the thing and touch it with your claws), '
        'none (only talk).\n'
        'Then what you say out loud to your human: one short, natural sentence, at most 12 words. Talk to them; do not '
        'narrate or describe your tracks. Say something new each time. No brackets, no emoji.\n'
@@ -542,7 +615,8 @@ SAY = ('You are Pixel, a cheerful, curious little pet robot who lives in this ho
        'push: Okay, here I come, watch this!\n'
        'none: I am doing great, thanks for asking!\n'
        'left: Sure, turning left.')
-SPOKEN = ("push", "come", "explore", "forward", "back", "left", "right", "turn_around", "spin", "wiggle", "nod", "stay", "none")
+SPOKEN = ("push", "come", "explore", "forward", "back", "left", "right", "turn_around", "spin", "wiggle", "nod", "stay", "none",
+          "arm_wave", "arm_up", "arm_point", "arm_rest", "arm_touch", "arm_grab", "arm_release")
 WAKE = re.compile(r"\b(pi+x+e*l+s?|pickle|robot|buddy|hi|hello|hey|good (morning|evening|night))\b", re.I)
 ALWAYS = re.compile(r"\b(stop|stay|freeze|ruko)\b", re.I)      # obeyed even when it was not being talked to
 FRESH = ("Hmm, tell me more!", "Okay!", "Oh, really?", "I'm listening!", "Say that again?")
@@ -670,7 +744,7 @@ def go_hit(body, model, processor, text, tmp, fwd, ram=True, target=None):
             if not seen and looked < 7:            # not found yet: turn 50 degrees and look again, all the way round
                 looked += 1
                 S["note"] = "looking for the %s (%d of 7)" % (name, looked)
-                print("   " + S["note"], flush=True)
+                print("   " + S["note"], flush=True); log("note", S["note"])
                 if looked == 1:
                     speak_cb("Hmm, where's the %s?" % name)
                 body.do(face={"aim": None, "mood": "curious"})
@@ -686,7 +760,7 @@ def go_hit(body, model, processor, text, tmp, fwd, ram=True, target=None):
         x, y = pt
         bearing = math.degrees(math.atan((x - 0.5) * 480 / 474))      # to the right is positive
         S["note"] = "target %+.0f deg, %s" % (bearing, "close" if y > 0.72 else "ahead")
-        print("   " + S["note"], flush=True)
+        print("   " + S["note"], flush=True); log("note", S["note"])
         body.do(face={"aim": max(-1.0, min(1.0, -(x - 0.5) * 2)), "mood": "curious"})
         if abs(bearing) > 22:
             body.do(turn=-bearing)                 # far off to one side: turn on the spot (its smallest turn is ~13 deg)
@@ -712,6 +786,119 @@ def go_hit(body, model, processor, text, tmp, fwd, ram=True, target=None):
 
 
 speak_cb = lambda text: None      # main() sets this: say a few words while busy (find the bottle, found it)
+
+BOX = ('Find the {t} in the image. If it is not in the image answer {{"bbox_2d": null}}. '
+       'Answer with only JSON: {{"bbox_2d": [x1, y1, x2, y2]}}')
+
+
+def box_of(model, processor, img, tmp, target):
+    """The thing's box in the picture, (left, top, right, bottom) each from 0 to 1, or None."""
+    from mlx_vlm import generate
+    from mlx_vlm.prompt_utils import apply_chat_template
+    img.save(tmp, "JPEG", quality=85)
+    pr = apply_chat_template(processor, model.config, BOX.format(t=target), num_images=1)
+    res = generate(model, processor, pr, image=[tmp], max_tokens=40, temperature=0.0, verbose=False)
+    m = re.search(r"\[([^\]]*)\]", res.text if hasattr(res, "text") else str(res))
+    nums = [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", m.group(1))] if m else []
+    if len(nums) < 4:
+        return None
+    x1, y1, x2, y2 = (v / 1000 for v in nums[:4])
+    return min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)
+
+
+def where_box(box):
+    """A box -> (m ahead of the camera to the thing's near foot, m right of the camera's line to its middle, its height
+    and width in m), from the floor under it (the user's grid: rows give distance, columns sideways, the top height).
+    None when its foot is not on the floor the camera sees (cut off at the bottom: closer than about 15 cm)."""
+    H, F, CV = mapper.CAM_H, mapper.F_PX, mapper.CV
+    foot = box[3] * 640
+    if box[3] > 0.985 or foot < CV + 6:
+        return None
+    d = F * H / (foot - CV)
+    x = ((box[0] + box[2]) / 2 * 480 - 240) * d / F
+    w = (box[2] - box[0]) * 480 * d / F
+    h = H + (CV - box[1] * 640) * d / F
+    return d, x, h, w
+
+
+# Where the claws touch, worked out with body/phone/arm.py (the base 23.7 degrees in, the claws creeping forward at
+# 12-15 cm up along a line through 4 cm right of the camera's line, 7.5 cm in front of the phone): the thing's near
+# side must end up there, its middle about 2.4 cm right of the camera's line.
+TOUCH_AHEAD, TOUCH_RIGHT, TOUCH_YAW = 0.0725, 0.024, 63.0   # yaw 63 / 15 cm / 8-13 cm out touched the vase (2026-12-19)
+
+
+def touch_thing(body, model, processor, text, tmp, fwd, target):
+    """Drive up to a named thing and touch it with the claws: find its box, turn until it sits a little right of the
+    camera's line, drive (measured) until its near side is 7.5 cm in front of the phone, then the arm creeps forward
+    into it at the height that suits it. The last ~8 cm are driven blind: closer than 15 cm its foot leaves the
+    picture."""
+    import math
+    if not VIEW["flipped"]:
+        return "touch needs the phone upside down (--flipped): upright, the camera cannot see the floor close enough"
+    last, looked = None, 0
+    for step in range(14):
+        if any(ALWAYS.search(t) for t in list(heard.queue)):
+            return "stopped on the way"
+        time.sleep(0.45)
+        img, _ = frame()
+        box = box_of(model, processor, img, tmp, target) if img is not None else None
+        if box is None:
+            if last is not None:
+                break                                   # it slipped under the camera: as close as seeing allows
+            looked += 1
+            if looked > 7:
+                return "looked all the way round but could not see the %s" % target
+            S["note"] = "looking for the %s (%d of 7)" % (target, looked)
+            body.do(face={"aim": None, "mood": "curious"})
+            body.do(turn=45)
+            continue
+        w = where_box(box)
+        if w is None:
+            if last is None:                            # already right in front, too close to judge by the floor
+                xm = (box[0] + box[2]) / 2
+                if abs(xm - 0.55) > 0.2:                # well off to one side: turn toward it and look again
+                    if NO_TRACKS["on"]:
+                        return "the %s is off to one side and the tracks are off: put it right in front of me" % target
+                    body.do(turn=-math.degrees(math.atan((xm - 0.5) * 480 / 474)))
+                    continue
+                print("   the %s is right in front: reaching from here" % target, flush=True)
+                log("note", "the %s is right in front: reaching from here, no driving" % target)
+                top = box[1] * 640                      # high in the picture: a tall thing, touch it at 15 cm
+                ok, last_line = arm_run("touch %.1f %d 80 130" % (TOUCH_YAW, 150 if top < 250 else 125), 240)
+                body.do(face={"mood": "happy" if ok else "sad", "aim": None})
+                return "touch: %s" % last_line
+            break                                       # its foot is under the camera: use the last good look
+        d, x, h, wide = last = w
+        if NO_TRACKS["on"]:
+            return ("the %s is %.0f cm away and the tracks are off: I can only reach things right in front of me, "
+                    "about 10 cm from my face" % (target, d * 100))
+        S["note"] = "%s: %.0f cm ahead, %+.0f cm sideways, %.0f cm tall, %.0f cm wide" % (target, d * 100, x * 100, h * 100, wide * 100)
+        print("   " + S["note"], flush=True); log("note", S["note"])
+        body.do(face={"aim": max(-1.0, min(1.0, -x / max(d, 0.1) * 2)), "mood": "curious"})
+        off = math.degrees(math.atan2(x - TOUCH_RIGHT, d + wide / 2))
+        if abs(off) > 5:
+            body.do(turn=-off)                          # right of where it should be: turn right (negative)
+            continue
+        go = d - TOUCH_AHEAD
+        if go > 0.18:
+            drive_measured(body, min(go - 0.10, 0.35), fwd)
+            continue
+        break
+    if last is None:
+        return "could not see the %s" % target
+    d, x, h, wide = last
+    go = d - TOUCH_AHEAD
+    if go > 0.02:
+        moved, note = drive_measured(body, go, fwd)
+        print("   last bit, blind: %.0f of %.0f cm%s" % (moved * 100, go * 100, "; " + note if note else ""), flush=True)
+    z = int(max(120, min(150, h * 1000 * 0.8)))
+    S["note"] = "touching the %s at %d mm up" % (target, z)
+    print("   " + S["note"], flush=True); log("note", S["note"])
+    speak_cb("Let me touch it.")
+    body.do(face={"mood": "curious", "aim": 0.4})
+    ok, last_line = arm_run("touch %.1f %d 80 130" % (TOUCH_YAW, z), 240)
+    body.do(face={"mood": "happy" if ok else "sad", "aim": None})
+    return "touch: %s" % last_line
 
 
 def describe(model, processor, img, tmp, question=""):
@@ -780,6 +967,169 @@ def drive_to(body, x, y, fwd, why=""):
     return "got about %.1f m from it%s" % (MAP.route_to(x, y)[1], why)
 
 
+# The arm: each task runs on the phone as ~/body/arm.py (its safety gate checks every step from the board's real
+# numbers, 5 degrees a second, and it parks at the end). One task at a time, in the background, so talking goes on.
+ARM = {"busy": False, "task": ""}
+ARM_TASKS = {"arm_wave": ("wave", 95), "arm_up": ("up", 60), "arm_point": ("point", 70), "arm_rest": ("park", 40)}
+TRACK_MOVES = ("push", "come", "go_to", "go_place", "go_back", "left", "right", "turn_around", "forward", "back",
+               "spin", "wiggle", "nod", "peek", "shy")
+
+
+def arm_task(what):
+    """Starts an arm task in the background, or queues it (two at most) behind the one running."""
+    task, secs = ARM_TASKS[what]
+    if ARM["busy"]:
+        q = ARM.setdefault("queue", [])
+        if len(q) >= 2 or (q and q[-1] == what) or ARM["task"] == task:
+            return "arm busy (%s): %s not added" % (ARM["task"], task)
+        q.append(what)
+        return "arm: %s queued after %s" % (task, ARM["task"])
+    ARM.update(busy=True, task=task)
+    threading.Thread(target=_arm_worker, args=(what,), daemon=True).start()
+    return "arm: %s started (about %d s)" % (task, secs)
+
+
+def _arm_worker(what):
+    while what:
+        task, secs = ARM_TASKS[what]
+        ARM["task"] = task
+        S["arm"] = "%s: starting" % task
+        last = ""
+        try:
+            p = subprocess.Popen(["ssh", "-o", "ConnectTimeout=10", PHONE, "python ~/body/arm.py %s" % task],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            procs["arm"] = p
+            for line in p.stdout:
+                last = line.strip()[:160] or last
+                S["arm"] = "%s: %s" % (task, last)
+                if line.strip():
+                    log("arm", "%s: %s" % (task, line.strip()))
+            p.wait(timeout=secs + 120)
+            ok = p.returncode == 0
+            S["arm"] = "%s %s: %s" % (task, "done" if ok else "STOPPED", last)
+        except Exception as e:
+            ok = False
+            S["arm"] = "%s: error %s" % (task, e)
+        print("   arm: " + S["arm"], flush=True)
+        q = ARM.setdefault("queue", [])
+        what = q.pop(0) if (ok and q) else None
+        if not ok:
+            q.clear()                       # a stopped or refused task cancels what was waiting behind it
+    ARM.update(busy=False, task="")
+
+
+def arm_run(args, secs):
+    """Runs ~/body/arm.py ARGS on the phone and waits for it: (finished cleanly, its last line)."""
+    if ARM["busy"]:
+        return False, "arm busy (%s)" % ARM["task"]
+    ARM.update(busy=True, task=args.split()[0])
+    last = ""
+    try:
+        p = subprocess.Popen(["ssh", "-o", "ConnectTimeout=10", PHONE, "python ~/body/arm.py %s" % args],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        procs["arm"] = p
+        for line in p.stdout:
+            last = line.strip()[:160] or last
+            S["arm"] = "%s: %s" % (args.split()[0], last)
+            if line.strip():
+                log("arm", "%s: %s" % (args.split()[0], line.strip()))
+        p.wait(timeout=secs + 60)
+        return p.returncode == 0, last
+    except Exception as e:
+        return False, "error %s" % e
+    finally:
+        ARM.update(busy=False, task="")
+
+
+OFFER = ('Is a human hand visible in the image, holding an object out toward the camera as if handing it over? '
+         'The yellow claws and the yellow arm in the image belong to the camera itself: they are not an object being '
+         'handed over. If a hand is offering something, answer {"offer": "<short name of the object>"}; otherwise '
+         'answer {"offer": null}. Answer with only JSON.')
+BETWEEN = ('Look at the two yellow claws close to the camera. Is the {t} between them, close enough to be gripped? '
+           'Answer with only yes or no.')
+
+
+def ask_vlm(model, processor, img, tmp, prompt, tokens=24):
+    from mlx_vlm import generate
+    from mlx_vlm.prompt_utils import apply_chat_template
+    img.save(tmp, "JPEG", quality=85)
+    pr = apply_chat_template(processor, model.config, prompt, num_images=1)
+    res = generate(model, processor, pr, image=[tmp], max_tokens=tokens, temperature=0.0, verbose=False)
+    return (res.text if hasattr(res, "text") else str(res)).strip()
+
+
+def offered(model, processor, img, tmp):
+    """The name of what someone is holding out to it, or None."""
+    m = re.search(r'"offer"\s*:\s*"([^"]{1,30})"', ask_vlm(model, processor, img, tmp, OFFER))
+    name = m.group(1).strip().lower() if m else None
+    return None if not name or re.search(r"claw|yellow (arm|object|thing)|robot", name) else name
+
+
+def grab_thing(body, model, processor, text, tmp, target):
+    """Take a thing that is held out: the arm reaches out in front of the camera with the claws open; when the picture
+    shows the thing between the claws (asked twice in a row), they close to its width. It then holds it, still able
+    to talk, until it is told to let go ("arm_release"). Gives up and parks after 40 s without the thing."""
+    if ARM.get("holding"):
+        return "already holding the %s" % ARM["holding"]
+    ok, line = arm_run("ready", 150)
+    if not ok:
+        return "could not reach out: " + line
+    speak_cb("Put it between my claws.")
+    body.do(face={"mood": "curious", "aim": 0.5})
+    yes, t0, width = 0, time.time(), 12.0
+    while time.time() - t0 < 40:
+        if any(ALWAYS.search(t) for t in list(heard.queue)):
+            arm_run("close 0", 30)
+            arm_run("park", 120)
+            return "stopped before taking it"
+        img, _ = frame()
+        if img is None:
+            time.sleep(0.5)
+            continue
+        ans = ask_vlm(model, processor, img, tmp, BETWEEN.format(t=target), tokens=4).lower()
+        yes = yes + 1 if ans.startswith("yes") else 0
+        S["note"] = "waiting for the %s between my claws (%s)" % (target, "yes" if yes else "not yet")
+        if yes >= 2:
+            box = box_of(model, processor, img, tmp, target)
+            if box:                               # its width at the claws' distance (about 8 cm from the lens)
+                width = (box[2] - box[0]) * 480 * 0.08 / mapper.F_PX * 1000
+            break
+        time.sleep(0.3)
+    else:
+        arm_run("close 0", 30)
+        arm_run("park", 120)
+        return "nobody put the %s in my claws" % target
+    mm = max(0.0, min(18.0, width - 2.0))
+    ok, line = arm_run("close %.0f" % mm, 30)
+    ARM["holding"] = target if ok else None
+    body.do(face={"mood": "happy", "aim": None})
+    return ("holding the %s (claws closed to %.0f mm)" % (target, mm)) if ok else ("could not close: " + line)
+
+
+def release_thing(body):
+    """Let go of what it holds: open the claws, a moment for the hand to take it, then fold the arm to rest."""
+    if not ARM.get("holding"):
+        return "not holding anything"
+    what = ARM["holding"]
+    arm_run("open", 30)
+    speak_cb("Here you go!")
+    time.sleep(3)
+    arm_run("close 0", 30)
+    arm_run("park", 120)
+    ARM["holding"] = None
+    return "gave back the %s" % what
+
+
+def arm_stop():
+    """A spoken stop: the arm program on the phone freezes every joint where it is, still held (nothing drops)."""
+    if ARM["busy"]:
+        ARM.setdefault("queue", []).clear()
+        subprocess.run(["ssh", "-o", "ConnectTimeout=10", PHONE, "pkill -TERM -f '[b]ody/arm.py'"],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+        return "arm frozen where it is (held); 'arm down' folds it to rest"
+    return ""
+
+
 def run_steps(body, model, processor, d, text, tmp, fwd):
     """Carries out the body steps the talking mind planned, in order. A spoken "stop" between steps ends them, and a step
     toward anything dangerous is skipped here whatever the plan says. Returns (note, what changes afterwards)."""
@@ -791,6 +1141,7 @@ def run_steps(body, model, processor, d, text, tmp, fwd):
             break
         what, target = st["action"], str(st.get("target") or "").strip()[:40]
         deg = min(360, abs(int(st.get("degrees") or 0)))
+        log("step", "%s%s%s" % (what, " " + target if target else "", " %d" % deg if deg else ""))
         if what == "explore":
             after["explore"] = True
         elif what == "remember":
@@ -798,6 +1149,23 @@ def run_steps(body, model, processor, d, text, tmp, fwd):
             notes.append("remembered this spot as '%s'" % name)
         elif what == "stay":
             after["stay"] = True
+        elif what in ARM_TASKS and ARM.get("holding"):      # holding something: "arm down" hands it back first
+            notes.append(release_thing(body) if what == "arm_rest" else
+                         "holding the %s: not moving the arm until told to let go" % ARM["holding"])
+        elif what in ARM_TASKS:
+            notes.append(arm_task(what))
+        elif what == "arm_grab":
+            notes.append(grab_thing(body, model, processor, text, tmp, target or target_of(text) or "thing"))
+        elif what == "arm_release":
+            notes.append(release_thing(body))
+        elif what == "arm_touch":
+            if DANGER_SAID.search(target):
+                notes.append("refused: not going near the %s" % target)
+            else:
+                notes.append(touch_thing(body, model, processor, text, tmp, fwd, target or target_of(text)))
+                after["moved"] = True
+        elif ARM["busy"] and what in TRACK_MOVES:
+            notes.append("not driving while the arm moves (%s)" % ARM["task"])
         elif NO_TRACKS["on"]:
             notes.append("tracks off: would %s" % what)
         elif what in ("push", "go_to") and DANGER_SAID.search(target):
@@ -840,12 +1208,20 @@ def run_steps(body, model, processor, d, text, tmp, fwd):
         elif what in GESTURES:
             body.do(gesture=what)
             notes.append(what)
+    if notes:
+        log("note", "; ".join(notes))
     return "; ".join(notes), after
 
 
 def act(body, d, still, fwd):
     """Carries out one decision. Returns a note when a guard changed it."""
     a, note = d["action"], ""
+    if a not in ("stay_put", "cruise", "stay"):
+        log("step", a)
+    if a in ARM_TASKS:
+        return arm_task(a)
+    if ARM["busy"] and a in TRACK_MOVES:
+        return "not driving while the arm moves (%s)" % ARM["task"]
     if NO_TRACKS["on"]:
         return "voice only: tracks off (would have done: %s)" % a
     if d.get("danger"):           # stairs or an edge in view: back off first, then turn away
@@ -903,9 +1279,18 @@ class Page(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/pic"):
             img, _ = frame()
+            img = img or Image.new("RGB", (480, 640))
+            if "grid=1" in self.path:
+                img = grid_overlay(img)
             b = io.BytesIO()
-            (img or Image.new("RGB", (480, 640))).save(b, "JPEG", quality=75)
+            img.save(b, "JPEG", quality=75)
             self.out(b.getvalue(), "image/jpeg")
+        elif self.path.startswith("/log"):
+            try:
+                after = int(self.path.split("after=")[1]) if "after=" in self.path else 0
+            except ValueError:
+                after = 0
+            self.out(json.dumps([e for e in LOG if e["n"] > after]).encode(), "application/json")
         elif self.path.startswith("/map.png"):
             self.out(MAP.png(), "image/png")
         elif self.path == "/state":
@@ -915,14 +1300,21 @@ class Page(BaseHTTPRequestHandler):
 <style>body{font:15px system-ui;background:#111;color:#eee;display:flex;gap:20px;padding:16px;flex-wrap:wrap}
 img{width:360px;border-radius:8px} td{padding:3px 14px 3px 0} td:first-child{color:#aaa}
 button{font:700 18px system-ui;padding:12px 26px;border-radius:8px;border:0;background:#d33;color:#fff;cursor:pointer}</style>
-<img id=p><img id=m style="width:360px;height:360px;border-radius:8px"><div><h2 style="margin:0 0 10px">Pixel</h2><button onclick="fetch('/stop',{method:'POST'})">STOP (Esc)</button>
+<div><img id=p><br><label style="color:#aaa"><input type=checkbox id=g checked> grid (floor distance, sideways, height in cm)</label></div>
+<img id=m style="width:360px;height:360px;border-radius:8px"><div><h2 style="margin:0 0 10px">Pixel</h2><button onclick="fetch('/stop',{method:'POST'})">STOP (Esc)</button>
 <form id=f style="margin-top:14px"><input id=q placeholder="type an order: ram the bottle, come here, turn left..." autocomplete=off
 style="font:15px system-ui;width:330px;padding:8px;border-radius:6px;border:1px solid #555;background:#222;color:#fff"></form>
 <table style="margin-top:14px" id=t></table></div>
+<div style="flex:1;min-width:420px"><h3 style="margin:0 0 8px">Activity <small style="color:#888">heard, mind in/out, what it does (newest on top)</small></h3>
+<div id=log style="height:640px;overflow:auto;font:12px ui-monospace,monospace;background:#1a1a1a;padding:8px;border-radius:8px;white-space:pre-wrap"></div></div>
 <script>addEventListener('keydown',e=>{if(e.key=='Escape')fetch('/stop',{method:'POST'})});
 document.getElementById('f').onsubmit=e=>{e.preventDefault();const q=document.getElementById('q');
 fetch('/say',{method:'POST',body:JSON.stringify({text:q.value})});q.value=''};
-setInterval(async()=>{document.getElementById('p').src='/pic?'+Date.now();document.getElementById('m').src='/map.png?'+Date.now();const s=await(await fetch('/state')).json();
+let ln=0;const C={heard:'#7fd1ff','mind in':'#c9a0ff','mind out':'#ffd27f',step:'#8fe38f',body:'#aaa',arm:'#ff9fd0',look:'#777',note:'#ddd',offer:'#ffb347','local mind':'#ffd27f'};
+setInterval(async()=>{const L=await(await fetch('/log?after='+ln)).json();const box=document.getElementById('log');
+for(const e of L){ln=e.n;const d=document.createElement('div');d.style.color=C[e.k]||'#ccc';d.style.marginBottom='3px';
+d.textContent=e.t+'  '+e.k.toUpperCase()+'  '+e.x;box.prepend(d)}while(box.children.length>300)box.lastChild.remove()},800);
+setInterval(async()=>{document.getElementById('p').src='/pic?'+(document.getElementById('g').checked?'grid=1&':'')+Date.now();document.getElementById('m').src='/map.png?'+Date.now();const s=await(await fetch('/state')).json();
 document.getElementById('t').innerHTML=[['running',s.running?s.left_s+' s left':'stopped'],['sees',s.see],['ahead',s.ahead],['does',s.action],
 ['where',s.where||''],['tracks',s.tracks||''],['distances',s.distances||''],['talking mind',s.mind||''],['mood',s.mood],['says',s.say],['ears',s.ears],['heard',s.heard],['thinking took',s.think_s+' s'],['note',s.note],['camera',s.cam],['body',s.body],['moves so far',s.n]]
 .map(r=>'<tr><td>'+r[0]+'</td><td>'+r[1]+'</td></tr>').join('')},700)</script>""", "text/html; charset=utf-8")
@@ -965,8 +1357,17 @@ def main():
                          "(good for a demo in a small space)")
     ap.add_argument("--voice-only", action="store_true",
                     help="the tracks never move: talking, face and eyes only; it looks around only every 8 s")
+    ap.add_argument("--no-tracks", action="store_true",
+                    help="the tracks never move (for arm testing): the phone caps track power at 0 and refuses turns "
+                         "and gestures, and every track order is dropped here too; arm, face, voice and mind all work")
+    ap.add_argument("--flipped", action="store_true",
+                    help="the phone stands upside down in its holder: the camera is at its bottom edge, 10.3 cm up, and "
+                         "sees the floor from 15 cm ahead (34 cm upright). The picture is turned the right way up, floor "
+                         "distances use that height, and the face on the screen is turned so it looks right")
     ap.add_argument("--port", type=int, default=8096)
     a = ap.parse_args()
+    VIEW["flipped"] = a.flipped
+    mapper.set_flipped(a.flipped)
     from mlx_vlm import load
     model, processor = load(MODEL)
     print("mind loaded: %s" % MODEL, flush=True)
@@ -976,18 +1377,19 @@ def main():
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Page)
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    NO_TRACKS["on"] = a.voice_only
+    NO_TRACKS["on"] = a.voice_only or a.no_tracks
     # put the face on the phone's screen (starts the face server if needed, wakes the screen, opens it full screen);
     # in the background, as it takes a few seconds
     threading.Thread(target=subprocess.run, args=(["ssh", "-o", "ConnectTimeout=10", PHONE, "sh ~/face_only.sh"],),
                      kwargs=dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60),
                      daemon=True).start()
-    body = Body(1.0)
+    body = Body(0.0 if a.no_tracks else 1.0)
     print("body: %s   page: http://localhost:%d" % (S["body"], a.port), flush=True)
+    body.do(face={})                              # the face's way up, at once (it rides on every face order too)
     if not body.ok:
         stopping.set()
         raise SystemExit("the rover's body did not start (is the brain board on the phone's hotspot?): " + S["body"])
-    explore = not (a.steps or a.still or a.voice_only or a.calm)
+    explore = not (a.steps or a.still or a.voice_only or a.calm or a.no_tracks)
     if explore:
         threading.Thread(target=cruiser_depth,
                          args=(body, max(FWD_MIN, min(1.0, a.cruise_max))), daemon=True).start()
@@ -1026,7 +1428,7 @@ def main():
                 body.do(drive=[-a.max, -a.max], secs=0.6)
                 body.do(turn=random.choice((150, -150)) if why != "stuck" else random.choice((70, -70, 110, -110)))
                 S["note"] = "%s: backed off and turned (%s)" % (why, S.get("distances", ""))
-                print("   " + S["note"], flush=True)
+                print("   " + S["note"], flush=True); log("note", S["note"])
             if cruise["on"].is_set() and time.time() - cruise["since"] > a.listen_every:
                 cruise_stop(body)                                   # ears up for a moment
                 attend_until = time.time() + 2.5
@@ -1038,6 +1440,8 @@ def main():
             while S["ears"] == "understanding" and time.time() - t_wait < 3:
                 time.sleep(0.02)
             text, was_typed = said()
+            if not text and mem.get("offer"):                       # something held out to it: the mind decides
+                text, was_typed = "(You see your human holding out a %s to you, close in front of your camera.)" % mem.pop("offer"), True
             if text and (re.sub(r"\W", "", text.lower()) == re.sub(r"\W", "", last_said.lower()) or own_voice(text)):
                 S["note"] = "ignored its own voice: " + text[:50]
                 text = None                                         # that was its own voice coming back
@@ -1045,11 +1449,14 @@ def main():
             is_order = bool(text) and any(re.search(pat, text.lower()) for pat, _ in ORDERS)
             if text and not was_typed and not a.always_answer and not (is_order or WAKE.search(text) or ALWAYS.search(text) or time.time() < talk_until):
                 S["note"] = "heard, but not said to me: " + text[:60]
-                print("   " + S["note"], flush=True)
+                print("   " + S["note"], flush=True); log("note", S["note"])
                 text = None
             t0 = time.time()
             if text:
+                log("heard", ("(typed) " if was_typed else "") + text)
                 cruise_stop(body)
+                if ALWAYS.search(text) and arm_stop():
+                    S["note"] = "arm frozen where it is"
                 d = None
                 quick_stop = ALWAYS.search(text) and len(text.split()) <= 4        # "stop!": no waiting on a network
                 if cloud and cloud.ok and not quick_stop:
@@ -1057,7 +1464,12 @@ def main():
                         sees = describe(model, processor, img, tmp, question=text)
                     else:
                         sees = "%s (way ahead: %s)" % (S["see"], S["ahead"]) if S["see"] else ""
-                    r = cloud.reply(text, sees=sees, doing=S["action"])
+                    doing = S["action"] + ("; you are holding a %s in your claws" % ARM["holding"] if ARM.get("holding") else "")
+                    log("mind in", 'heard: "%s" | camera: %s | doing: %s' % (text, sees, doing))
+                    r = cloud.reply(text, sees=sees, doing=doing)
+                    log("mind out", ('say: "%s" | mood %s | steps: %s | %d ms' % (r["say"], r["mood"], ", ".join(
+                        "%s%s%s" % (x["action"], " " + x["target"] if x["target"] else "", " %d" % x["degrees"] if x["degrees"] else "")
+                        for x in r["steps"]) or "none", r.get("ms", 0))) if r else "no answer: %s" % cloud.why)
                     if r:
                         first = r["steps"][0]["action"] if r["steps"] else "stay_put"
                         d = {"say": r["say"].strip()[:220], "mood": r["mood"], "steps": r["steps"], "ahead": "clear",
@@ -1069,6 +1481,7 @@ def main():
                         print("   talking mind not used: " + cloud.why, flush=True)
                 if d is None:
                     d = answer(model, processor, img, text, tmp)
+                    log("local mind", 'action %s | say: "%s"' % (d.get("action"), d.get("say", "")))
                 if d["action"] == "stay":
                     rest_until = time.time() + 20
                 elif d["action"] in ("push", "come", "explore", "back", "left", "right", "turn_around", "spin"):
@@ -1090,6 +1503,18 @@ def main():
                 if explore:
                     cruise_start()                                  # keep moving while the big model looks
                 d = pet_like(decide(model, processor, img, last, tmp), last, mem)
+                log("look", "%s | ahead %s | %s%s" % (d.get("see", ""), d.get("ahead", ""), d.get("action", ""),
+                                                     (' | says "%s"' % d["say"]) if d.get("say") else ""))
+                if (not ARM["busy"] and not ARM.get("holding") and img is not None
+                        and re.search(r"hand|hold|person|man|woman|someone|people|boy|girl", d.get("see", ""), re.I)):
+                    name = offered(model, processor, img, tmp)
+                    if name:
+                        again, _ = frame()
+                        if again is not None and offered(model, processor, again, tmp):
+                            mem["offer"] = name                     # held out to it, seen twice: tell the mind
+                            log("offer", "a hand holds out a %s (seen twice)" % name)
+                            S["note"] = "sees a %s held out to it" % name
+                            print("   " + S["note"], flush=True); log("note", S["note"])
                 if explore and cruise["ready"]:
                     # the big model supervises the cruise: it interrupts only for a reason
                     if d.get("danger") or d.get("listen"):
@@ -1122,7 +1547,7 @@ def main():
                     speak(body, d["say"])
                 if text:
                     S["note"] = "replied %.1f s after they stopped talking" % (time.time() - ear.get("t_end", time.time()))
-                    print("   " + S["note"], flush=True)
+                    print("   " + S["note"], flush=True); log("note", S["note"])
             body.do(face=show)
             try:                                                # one failed move must not end the whole session
                 if text and "steps" in d:
@@ -1137,6 +1562,12 @@ def main():
                         rest_until = 0.0                                # a new order ends an earlier "stay"
                 elif text and d["action"] == "push":
                     S["note"] = go_hit(body, model, processor, text, tmp, min(a.max, 1.0))
+                elif text and d["action"] == "arm_grab":
+                    S["note"] = grab_thing(body, model, processor, text, tmp, target_of(text) or "thing")
+                elif text and d["action"] == "arm_release":
+                    S["note"] = release_thing(body)
+                elif text and d["action"] == "arm_touch":
+                    S["note"] = touch_thing(body, model, processor, text, tmp, min(a.max, 1.0), target_of(text))
                 elif text and d["action"] == "come":
                     S["note"] = go_hit(body, model, processor, text, tmp, min(a.max, 1.0), ram=False)
                 elif text:
@@ -1151,7 +1582,7 @@ def main():
                 cruise_stop(body)
                 body.do(stop=True)
                 S["note"] = "that move failed (%s): stopped and carried on" % str(e)[:80]
-                print("   " + S["note"], flush=True)
+                print("   " + S["note"], flush=True); log("note", S["note"])
             last.append(d["action"])
             if d.get("listen"):
                 attend_until = time.time() + d["listen"]
@@ -1171,6 +1602,15 @@ def main():
             subprocess.run(["ssh", "-o", "ConnectTimeout=8", PHONE, "python ~/body/mic_pipe.py --stop"],
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
         body.do(face={"mood": "sleepy", "say": "nap time...", "aim": None, "turn": 0})
+        if ARM.get("holding") and not ARM["busy"]:     # never leave the arm out gripping something
+            try:
+                ARM["busy"] = False
+                arm_run("open", 30)
+                time.sleep(3)
+                arm_run("close 0", 30)
+                arm_run("park", 120)
+            except Exception:
+                pass
         body.close()
         if cloud is not None and hasattr(cloud, "close"):
             cloud.close()

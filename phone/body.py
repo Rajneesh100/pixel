@@ -35,7 +35,7 @@ COCO = {"ball": "sports_ball", "football": "sports_ball", "bottle": "bottle", "c
         "chair": "chair", "dog": "dog", "cat": "cat", "phone": "cell_phone", "book": "book"}
 MOODS = ("happy", "sad", "sleepy", "curious", "neutral")
 
-state = {"mood": "neutral", "turn": 0, "thinking": False, "say": "", "seq": 0, "aim": None, "aim_y": 0.0}
+state = {"mood": "neutral", "turn": 0, "thinking": False, "say": "", "seq": 0, "aim": None, "aim_y": 0.0, "flip": False}
 lock = threading.Lock()
 busy = threading.Lock()
 stop_now = threading.Event()
@@ -303,6 +303,8 @@ class Handler(BaseHTTPRequestHandler):
                 ok["aim_y"] = max(-1.0, min(1.0, float(kw["aim_y"])))
             if isinstance(kw.get("thinking"), bool):
                 ok["thinking"] = kw["thinking"]
+            if isinstance(kw.get("flip"), bool):   # the phone stands upside down: the page turns the face over
+                ok["flip"] = kw["flip"]
             if isinstance(kw.get("say"), str) and kw["say"].strip():
                 ok["say"] = kw["say"].strip()[:120]
             show(**ok)
