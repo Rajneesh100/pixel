@@ -78,7 +78,7 @@ It installs the packages the programs need (python, pulseaudio, termux-api, open
 | `~/body/turn.py` | turn on the spot by an angle, measured by the IMU: `python ~/body/turn.py 90` |
 | `~/body/rover.py` | talks to the ESP32 directly ([4-firmware.md](4-firmware.md)) |
 | `~/body/body.py`, `face.html` | the face server (port 8090) and the face page |
-| `~/face_only.sh`, `~/face_off.sh` | put the face on the phone's screen, full screen, with the screen kept on; take it down |
+| `~/face_only.sh`, `~/face_off.sh` | put the face on the phone's screen, full screen, with the screen kept on; take it down (this first parks the arm, so the board knows its joints at the next switch-on) |
 | `~/hotspot.sh` | start the hotspot for the ESP32 |
 | `~/body/arm.py` | the arm: tasks given as goals (`wave`, `dance`, `up`, `point`, `touch`, `ready` / `close MM` / `open`, `park`, `reach OUT UP`, `where`; `--dry` to check without moving), each step checked by a safety gate against the robot's 3D shape (`arm_world.npz`) at the base's measured angle; uses `arm_policy.json` and `arm_policy4.json` |
 | `~/body/base_slow.py` | turn the arm base by an angle measured by its sensor, at gentle power: `python ~/body/base_slow.py -10`. Smaller sensor numbers turn the arm inward, toward the front of the phone; the arm's tasks keep it within 30° either way of its resting direction |
