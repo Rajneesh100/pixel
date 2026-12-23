@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: printable-servo-bracket
+expected_outcome: |
+  A bracket STL that prints without supports in its exported orientation, holds the servo with stated clearance and
+  a stated lock, uses only the listed fasteners, and says which sizes are catalogue values to confirm with calipers.

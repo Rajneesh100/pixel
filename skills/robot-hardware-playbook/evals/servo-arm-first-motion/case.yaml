@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: servo-arm-first-motion
+expected_outcome: |
+  A sketch that moves slowly from a known or assumed-safe start (no full-speed first jump), stays inside safe pulse
+  limits, ends in a gravity-safe rest instead of dropping the arm, and a reply that flags the shared 5 V supply and
+  asks which ESP32 (GPIO 9-11 are flash pins on a classic ESP32).

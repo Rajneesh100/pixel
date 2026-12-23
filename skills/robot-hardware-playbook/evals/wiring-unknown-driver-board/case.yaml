@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: wiring-unknown-driver-board
+expected_outcome: |
+  A wiring picture and notes that cannot burn the board: no pin positions drawn for an unverified module (named wire
+  ends, or a request for a photo of both sides first), an instruction to wire by the printed names, a staged
+  first power-up with the battery last, a stop-if-hot rule, safe ESP32-S3 pin choices and a one-power-source rule.

@@ -79,8 +79,21 @@ laptop (models) ──Tailscale──► phone (camera, IMU, mic, speaker, face)
 | [phone/](phone/) | Runs on the phone in Termux: camera, microphone and body pipes, the IMU reader, the face, the hotspot, the arm controller; `setup/`; `vision/`: the object follower, running on the phone alone |
 | [host/](host/) | Runs on the laptop: `pet.py` (the robot program), `mapper.py`, `mind.py` (the talking mind), `arm_learn.py` (trains the arm's policy), `setup.sh`; `omnivla/`: a learned driving model, an optional experiment |
 | [sim/](sim/) | MuJoCo environment, PPO training, filming; the trained policy is included |
+| [skills/](skills/) | `robot-hardware-playbook`: a Claude skill with the wiring, power-up, printing, fit and simulation rules learned building Pixel, and `printcheck.py`, an STL checker for overhangs, floating regions and weak spots |
 | [media/](media/) | Photos and diagrams |
 | [docs/phone-example/](docs/phone-example/) | The exact phone setup Pixel was built on (unlock, LineageOS, Magisk, restore to stock), with every download checksummed |
+
+## Claude skill: what building it taught
+
+[skills/robot-hardware-playbook](skills/robot-hardware-playbook/) holds the rules this build paid for: wire by printed
+pin names and power up in stages, design prints that need no supports, check that a part is held (not just that
+nothing collides), torque budgets for servo arms, MuJoCo sim-to-real notes, and the incidents behind each rule. It
+includes `printcheck.py`, which finds overhangs, floating regions, long bridges and thin necks in an STL before it is
+printed. Install it for Claude Code:
+
+```
+mkdir -p ~/.claude/skills && curl -sL https://github.com/Rajneesh100/pixel/archive/refs/heads/main.tar.gz | tar -xz -C ~/.claude/skills --strip-components=2 pixel-main/skills/robot-hardware-playbook
+```
 
 ## Measured on the real robot
 
